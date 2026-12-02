@@ -415,7 +415,7 @@ function itemSheet() {
   <datalist id="taglist">${S.tags.map((t) => `<option value="${esc(t.name)}">`).join("")}</datalist>
   <label>Alerts (optional, up to 5)</label>
   <div id="alerts">${d.alerts.map(alertRowHtml).join("")}</div>
-  <div style="margin-top:6px"><button class="btn sm" data-a="addalert" ${d.alerts.length >= 5 ? "disabled" : ""}>🔔 + Add alert</button> <span class="msg" style="margin:0 0 0 6px">Central time. Email goes to the assigned person, plus a phone push. A time already past sends right away.</span></div>
+  <div style="margin-top:6px"><button class="btn sm" data-a="addalert" ${d.alerts.length >= 5 ? "disabled" : ""}>🔔 + Add alert</button> <span class="msg" style="margin:0 0 0 6px">Central time. Email goes to the assigned person. A time already past sends right away.</span></div>
   <label>Copy (one version per platform)</label>
   <div id="vars">${d.variants.map((v, i) => `<div class="varedit"><div class="vh"><input class="vl" value="${esc(v.label)}" placeholder="Label, e.g. Facebook / Instagram"><button class="btn sm" data-a="delvar" data-i="${i}">Remove</button></div><textarea class="vt" placeholder="Paste the post or email text">${esc(v.text)}</textarea></div>`).join("")}</div>
   <div style="margin-top:8px"><button class="btn sm" data-a="addvar">+ Add a version</button></div>
