@@ -159,3 +159,4 @@ pre{white-space:pre-wrap;word-wrap:break-word;margin:0;background:#12121a;border
 .prow .ck{margin-left:auto;color:var(--ok)}
 .prow.unas{color:#ff8d94;margin-top:6px;border-top:1px solid var(--line);border-radius:0 0 8px 8px}
 .pnone{color:var(--mut);font-size:13px;padding:10px 8px;height:40px}
+.alrow{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap}.alrow input{width:auto;flex:0 1 auto}

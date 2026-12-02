@@ -8,7 +8,7 @@ const root = $("#root");
 const modalHost = $("#modal");
 
 const S = {
-  me: null, profiles: [], items: [], notes: [], tags: [], itemTags: [], itemPeople: [], profileTags: [], invites: [],
+  me: null, profiles: [], items: [], notes: [], alerts: [], tags: [], itemTags: [], itemPeople: [], profileTags: [], invites: [],
   tab: "todo", q: "", fAssignee: "", fTag: "", open: new Set(), modal: null, menu: false, loaded: false,
   bootedFor: null, alerted: new Set(), channel: null, pollTimer: null,
 };
@@ -98,13 +98,13 @@ async function recheck() {
 // ---------- data ----------
 async function reload() {
   const q = (t, o) => { let r = sb.from(t).select("*"); if (o) r = r.order(o); return r; };
-  const [p, i, n, t, it, ip, pt] = await Promise.all([
+  const [p, i, n, t, it, ip, pt, al] = await Promise.all([
     q("hyf_profiles", "display_name"), q("hyf_items", "scheduled_at"), q("hyf_notes", "created_at"), q("hyf_tags", "name"),
-    q("hyf_item_tags"), q("hyf_item_people"), q("hyf_profile_tags"),
+    q("hyf_item_tags"), q("hyf_item_people"), q("hyf_profile_tags"), q("hyf_alerts", "remind_at"),
   ]);
-  const err = [p, i, n, t, it, ip, pt].find((r) => r.error);
+  const err = [p, i, n, t, it, ip, pt, al].find((r) => r.error);
   if (err) { toast("Couldn't load: " + err.error.message); return; }
-  S.profiles = p.data; S.items = i.data; S.notes = n.data; S.tags = t.data; S.itemTags = it.data; S.itemPeople = ip.data; S.profileTags = pt.data;
+  S.profiles = p.data; S.items = i.data; S.notes = n.data; S.tags = t.data; S.itemTags = it.data; S.itemPeople = ip.data; S.profileTags = pt.data; S.alerts = al.data;
   const mine = S.profiles.find((x) => x.id === S.me.id);
   if (mine) S.me = mine;
   if (isAdmin()) { const inv = await sb.from("hyf_invites").select("*").order("email"); S.invites = inv.data || []; }
@@ -139,6 +139,7 @@ function decorate() {
     it.peopleNames = [...it.peopleNames, ...ptags];
     it.notesList = S.notes.filter((x) => x.item_id === it.id).map((x) => ({ ...x, authorName: pName(profById(x.author_id)) }));
     it.notes = it.notesList;
+    it.alerts = (S.alerts || []).filter((x) => x.item_id === it.id);
   }
   S.index = buildIndex(S.items);
 }
@@ -199,7 +200,7 @@ async function startApp() {
 function subscribe() {
   if (S.channel) return;
   let ch = sb.channel("hyf-live");
-  for (const t of ["hyf_items", "hyf_notes", "hyf_tags", "hyf_item_tags", "hyf_item_people", "hyf_profiles", "hyf_profile_tags", "hyf_invites"]) {
+  for (const t of ["hyf_items", "hyf_notes", "hyf_tags", "hyf_item_tags", "hyf_item_people", "hyf_profiles", "hyf_profile_tags", "hyf_invites", "hyf_alerts"]) {
     ch = ch.on("postgres_changes", { event: "*", schema: "public", table: t }, reloadSoon);
   }
   ch.subscribe(); S.channel = ch;
@@ -298,7 +299,7 @@ function cardHtml(it, why) {
     <div><span class="when">${esc(fmtWhen(it.scheduled_at))}</span>${relTag}</div>
     <div class="ctitle" data-a="edit" data-id="${it.id}">${esc(it.title)}</div>
     <div class="chips">${(it.channels || []).map((ch) => `<span class="chip ${it.kind === "email" ? "email" : ""}">${esc(ch)}</span>`).join("")}
-      ${(it.tagNames || []).map((t) => `<button class="chip tag" data-a="tag" data-t="${esc(t)}">#${esc(t)}</button>`).join("")}</div>
+      ${(() => { const n = (it.alerts || []).filter((a) => !a.sent_at).length; return n ? `<span class="chip" title="Pending alerts">🔔 ${n}</span>` : ""; })()}${(it.tagNames || []).map((t) => `<button class="chip tag" data-a="tag" data-t="${esc(t)}">#${esc(t)}</button>`).join("")}</div>
     ${peopleHtml(it)}
     ${why && why.length ? `<div class="chips" style="margin-top:8px">${why.map((w) => `<span class="chip why">${esc(w)}</span>`).join("")}</div>` : ""}
     <div class="acts"><button class="btn sm" data-a="toggle" data-id="${it.id}">${open ? "Hide copy" : "Show copy"}</button>
@@ -351,16 +352,17 @@ function renderModal() {
   if (keep) $("#sbody").scrollTop = keep;
   if (m.type === "item" && m.id) renderNotesBox();
 }
-const cloneDraft = (d) => ({ ...d, people: new Set(d.people), tags: [...d.tags], variants: d.variants.map((v) => ({ ...v })) });
+const cloneDraft = (d) => ({ ...d, people: new Set(d.people), tags: [...d.tags], variants: d.variants.map((v) => ({ ...v })), alerts: (d.alerts || []).map((a) => ({ ...a })) });
 function openItem(id) {
   const it = id ? S.items.find((x) => x.id === id) : null;
   let d;
   if (it) {
     const c = toChicago(it.scheduled_at);
-    d = { title: it.title, kind: it.kind, date: c.date, time: c.time, channels: (it.channels || []).join(", "), assignee_id: it.assignee_id || "", people: new Set(it.peopleIds), tags: [...(it.tagNames || [])], variants: (it.variants || []).map((v) => ({ ...v })) };
+    d = { title: it.title, kind: it.kind, date: c.date, time: c.time, channels: (it.channels || []).join(", "), assignee_id: it.assignee_id || "", people: new Set(it.peopleIds), tags: [...(it.tagNames || [])], variants: (it.variants || []).map((v) => ({ ...v })),
+      alerts: alertsFromStore(it.id) };
   } else {
     const c = toChicago(new Date(Date.now() + 86400000).toISOString());
-    d = { title: "", kind: "social", date: c.date, time: "18:00", channels: "FB, IG", assignee_id: S.me.id, people: new Set(), tags: [], variants: [{ label: "Facebook / Instagram", text: "" }] };
+    d = { title: "", kind: "social", date: c.date, time: "18:00", channels: "FB, IG", assignee_id: S.me.id, people: new Set(), tags: [], alerts: [], variants: [{ label: "Facebook / Instagram", text: "" }] };
   }
   S.modal = { type: "item", id: id || null, draft: d };
   // Existing records autosave: `original` lets Cancel undo what was autosaved in this window.
@@ -380,6 +382,7 @@ function syncDraft(consumeTag = true) {
     if (pend && !d.tags.some((t) => t.toLowerCase() === pend.toLowerCase())) { d.tags.push(pend); added = true; }
     if ($("#f_tagin")) $("#f_tagin").value = "";
   }
+  d.alerts = [...document.querySelectorAll(".alrow")].map((el) => ({ id: el.dataset.id || undefined, date: el.querySelector(".ad").value, time: el.querySelector(".at").value, sent: el.dataset.sent === "1", orig: el.dataset.orig || "", err: el.dataset.err || "" }));
   d.variants = [...document.querySelectorAll(".varedit")].map((el) => ({ label: el.querySelector(".vl").value, text: el.querySelector(".vt").value }));
   return added;
 }
@@ -410,6 +413,9 @@ function itemSheet() {
   <div class="tagbox">${d.tags.map((t, i) => tagChipHtml(t, i)).join("")}
     <input id="f_tagin" list="taglist" placeholder="Add a tag, press Enter"></div>
   <datalist id="taglist">${S.tags.map((t) => `<option value="${esc(t.name)}">`).join("")}</datalist>
+  <label>Alerts (optional, up to 5)</label>
+  <div id="alerts">${d.alerts.map(alertRowHtml).join("")}</div>
+  <div style="margin-top:6px"><button class="btn sm" data-a="addalert" ${d.alerts.length >= 5 ? "disabled" : ""}>🔔 + Add alert</button> <span class="msg" style="margin:0 0 0 6px">Central time. Email goes to the assigned person, plus a phone push. A time already past sends right away.</span></div>
   <label>Copy (one version per platform)</label>
   <div id="vars">${d.variants.map((v, i) => `<div class="varedit"><div class="vh"><input class="vl" value="${esc(v.label)}" placeholder="Label, e.g. Facebook / Instagram"><button class="btn sm" data-a="delvar" data-i="${i}">Remove</button></div><textarea class="vt" placeholder="Paste the post or email text">${esc(v.text)}</textarea></div>`).join("")}</div>
   <div style="margin-top:8px"><button class="btn sm" data-a="addvar">+ Add a version</button></div>
@@ -433,6 +439,7 @@ const draftError = (d) => {
   if (!d.date || !d.time) return "Pick a date and time";
   const yr = +d.date.slice(0, 4); // a date box mid-typing can briefly read as year 0002
   if (!(yr >= 2020 && yr <= 2100)) return "Check the date";
+  if ((d.alerts || []).some((a) => !a.date || !a.time || !(+a.date.slice(0, 4) >= 2020))) return "Fill in each alert's date and time";
   return "";
 };
 function rowFromDraft(d) {
@@ -447,6 +454,7 @@ function rowFromDraft(d) {
 async function persistItem(id, d) {
   const row = rowFromDraft(d), tags = [...d.tags], people = [...d.people];
   const r = await sb.from("hyf_items").update(row).eq("id", id); if (r.error) throw r.error;
+  await syncAlerts(id, d);
   await syncItemTags(id, tags);
   await syncJoin("hyf_item_people", "item_id", id, "profile_id", people, S.itemPeople.filter((x) => x.item_id === id).map((x) => x.profile_id));
   await reload();
@@ -461,6 +469,7 @@ async function saveItem() {
     row.created_by = S.me.id; row.status = "todo";
     const r = await sb.from("hyf_items").insert(row).select("id").single(); if (r.error) throw r.error;
     const id = r.data.id;
+    await syncAlerts(id, d);
     await syncItemTags(id, d.tags);
     await syncJoin("hyf_item_people", "item_id", id, "profile_id", [...d.people], []);
     closeModal(); await reload(); toast("Saved");
@@ -490,6 +499,7 @@ async function doSave(m) {
   setSaveState(m, "Saving…");
   try {
     await persistItem(m.id, m.draft);
+    refreshAlertsUI(m);
     m.changed = true;
     if (!m.dirty) setSaveState(m, "All changes saved ✓", "ok");
     return true;
@@ -525,6 +535,34 @@ async function dismissModal() {
   const m = S.modal; if (!m) return;
   if (m.type === "item" && m.id && !(await flushItem())) return toast("Couldn't save the last change — fix it, or press Cancel to undo");
   if (S.modal === m) closeModal();
+}
+async function syncAlerts(itemId, d) {
+  const existing = S.alerts.filter((a) => a.item_id === itemId);
+  const existingIds = new Set(existing.map((a) => a.id));
+  const keep = new Set(d.alerts.filter((a) => a.id && existingIds.has(a.id)).map((a) => a.id));
+  // a row with no id that matches an alert we already saved (same time) is that alert, not a new one
+  for (const a of d.alerts) {
+    if (a.id && existingIds.has(a.id)) continue;
+    const t = a.date && a.time ? chicagoToDate(a.date, a.time).getTime() : NaN;
+    const hit = existing.find((e) => !keep.has(e.id) && new Date(e.remind_at).getTime() === t);
+    if (hit) { a.id = hit.id; keep.add(hit.id); }
+  }
+  const del = existing.filter((a) => !keep.has(a.id)).map((a) => a.id);
+  if (del.length) { const r = await sb.from("hyf_alerts").delete().in("id", del); if (r.error) throw r.error; }
+  for (const a of d.alerts.filter((x) => x.id && keep.has(x.id) && !x.sent && x.date && x.time && x.date + " " + x.time !== x.orig)) {
+    const r = await sb.from("hyf_alerts").update({ remind_at: chicagoToDate(a.date, a.time).toISOString(), error: null }).eq("id", a.id); if (r.error) throw r.error;
+  }
+  const fresh = d.alerts.filter((x) => !(x.id && keep.has(x.id)) && x.date && x.time).map((x) => ({ item_id: itemId, remind_at: chicagoToDate(x.date, x.time).toISOString(), created_by: S.me.id }));
+  if (fresh.length) { const r = await sb.from("hyf_alerts").insert(fresh); if (r.error) throw r.error; }
+}
+const alertRowHtml = (a, i) => `<div class="alrow" data-id="${esc(a.id || "")}" data-sent="${a.sent ? 1 : 0}" data-orig="${esc(a.orig || "")}" data-err="${esc(a.err || "")}"><input class="ad" type="date" value="${esc(a.date)}" ${a.sent ? "disabled" : ""}><input class="at" type="time" value="${esc(a.time)}" ${a.sent ? "disabled" : ""}>${a.sent ? `<span class="pill ${a.err ? "pending" : ""}" title="${esc(a.err || "")}">${a.err ? "sent (issue)" : "✓ sent"}</span>` : ""}<button class="btn sm" data-a="delalert" data-i="${i}">Remove</button></div>`;
+const alertsFromStore = (itemId) => (S.alerts || []).filter((x) => x.item_id === itemId).map((a) => { const c = toChicago(a.remind_at); return { id: a.id, date: c.date, time: c.time, sent: !!a.sent_at, orig: c.date + " " + c.time, err: a.error || "" }; });
+/** After a save, show the alerts as stored (ids filled in) — unless the person has typed something newer. */
+function refreshAlertsUI(m) {
+  if (S.modal !== m || m.dirty || !$("#alerts")) return;
+  m.draft.alerts = alertsFromStore(m.id);
+  $("#alerts").innerHTML = m.draft.alerts.map(alertRowHtml).join("");
+  const b = $('[data-a="addalert"]'); if (b) b.disabled = m.draft.alerts.length >= 5;
 }
 async function setStatus(id, status) {
   const r = await sb.from("hyf_items").update({ status }).eq("id", id);
@@ -718,6 +756,8 @@ const actions = {
   addvar: () => { const m = S.modal; if (syncDraft(true)) touch(m); m.draft.variants.push({ label: "", text: "" }); renderModal(); },
   delvar: (el) => { const m = S.modal; syncDraft(true); m.draft.variants.splice(+el.dataset.i, 1); touch(m); renderModal(); },
   deltag: (el) => { const m = S.modal; syncDraft(true); m.draft.tags.splice(+el.dataset.i, 1); touch(m); renderModal(); },
+  addalert: () => { const m = S.modal; syncDraft(true); const d = m.draft; if (d.alerts.length >= 5) return toast("Up to 5 alerts"); d.alerts.push({ date: d.date, time: d.time, sent: false }); touch(m); renderModal(); },
+  delalert: (el) => { const m = S.modal; syncDraft(true); m.draft.alerts.splice(+el.dataset.i, 1); touch(m); renderModal(); },
   saveitem: () => (S.modal?.id ? saveAndClose() : saveItem()),
   cancelitem: () => cancelItem(),
   mstatus: async (el) => { const m = S.modal; if (!(await flushItem())) return toast("Fix the highlighted problem first (or Cancel)"); await setStatus(m.id, el.dataset.s); closeModal(); },
@@ -772,7 +812,7 @@ document.addEventListener("keydown", (e) => {
 function onItemEdit(e) {
   const m = S.modal, t = e.target;
   if (!m || m.type !== "item" || !m.id || !t.closest?.("#sheet")) return;
-  const isField = (t.id && t.id.startsWith("f_") && t.id !== "f_tagin") || t.classList.contains("vl") || t.classList.contains("vt") || t.name === "ppl";
+  const isField = (t.id && t.id.startsWith("f_") && t.id !== "f_tagin") || t.classList.contains("vl") || t.classList.contains("vt") || t.classList.contains("ad") || t.classList.contains("at") || t.name === "ppl";
   if (isField) touch(m);
 }
 document.addEventListener("input", onItemEdit);
